@@ -1,60 +1,94 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Harbor Panel
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+MVP panel hosting Debian berbasis Laravel 12, Docker Compose, MariaDB, dan Traefik. Mendukung HTML static, Laravel, React/Vite, dan WordPress; setiap project menjadi Compose project terpisah.
 
-## About Laravel
+Runtime WordPress dapat dibuat tanpa repository GitHub. Panel akan menjalankan image WordPress resmi dengan MySQL 8.4, volume persisten untuk file WordPress dan database, serta environment database otomatis. Repository GitHub tetap bisa diisi bila ingin membawa theme/plugin custom.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+Rancangan, alur deployment, Dockerfile/Compose yang dihasilkan aplikasi, alternatif Nginx, keamanan, skema data, dan roadmap ada di [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+Setup pemilih repository GitHub dan pembuatan subdomain otomatis melalui Cloudflare Zero Trust ada di [docs/CLOUDFLARE_GITHUB_SETUP.md](docs/CLOUDFLARE_GITHUB_SETUP.md).
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+## Development cepat
 
 ```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+cp .env.example .env
+php artisan key:generate
+touch database/database.sqlite
+php artisan migrate
+php artisan hosting:create-admin admin@example.com
+docker network create hosting_proxy
+php artisan serve
+php artisan queue:work --tries=1 --timeout=1200
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Worker harus dapat mengakses Docker daemon. Tanpa Traefik, build/deploy tetap berjalan tetapi domain belum dapat diakses.
 
-## Contributing
+## Instalasi Debian production
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+Setelah repository di-clone ke `~/Projects/panel`, buat `.env` production. Password database, `APP_KEY`, dan Docker GID dibuat langsung di server dan tidak disimpan di GitHub:
 
-## Code of Conduct
+```bash
+cd ~/Projects/panel
+cp .env.production.example .env
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+APP_KEY="base64:$(openssl rand -base64 32)"
+DB_PASSWORD="$(openssl rand -hex 24)"
+DB_ROOT_PASSWORD="$(openssl rand -hex 24)"
+DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
 
-## Security Vulnerabilities
+sed -i "s|^APP_KEY=.*|APP_KEY=${APP_KEY}|" .env
+sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=${DB_PASSWORD}|" .env
+sed -i "s|^DB_ROOT_PASSWORD=.*|DB_ROOT_PASSWORD=${DB_ROOT_PASSWORD}|" .env
+sed -i "s|^DOCKER_GID=.*|DOCKER_GID=${DOCKER_GID}|" .env
+chmod 600 .env
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+sudo mkdir -p /opt/myhosting-panel/apps
+sudo chown -R "$USER:$USER" /opt/myhosting-panel/apps
+docker network create hosting_proxy 2>/dev/null || true
 
-## License
+docker compose -f compose.production.yaml build --pull
+docker compose -f compose.production.yaml up -d database
+docker compose -f compose.production.yaml run --rm panel php artisan migrate --force
+docker compose -f compose.production.yaml run --rm panel php artisan hosting:create-admin tegardarmawan@gmail.com
+docker compose -f compose.production.yaml up -d
+docker compose -f compose.production.yaml ps
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Jangan menjalankan `git add -f .env` atau mengunggah `.env` ke GitHub. Untuk domain berbeda, ubah `APP_URL` dan `PANEL_DOMAIN` di `.env` sebelum menjalankan Compose.
 
-# panel-laravel
+Untuk memperbarui panel di server tanpa mengganti `.env`:
+
+```bash
+cd ~/Projects/panel
+git pull origin main
+docker compose -f compose.production.yaml build panel queue
+docker compose -f compose.production.yaml up -d --force-recreate panel panel-web queue
+docker compose -f compose.production.yaml exec panel php artisan optimize:clear
+docker compose -f compose.production.yaml ps
+```
+
+Jika Cloudflare Tunnel di host mengarah ke `http://localhost:8080`, biarkan `PANEL_WEB_BIND=127.0.0.1:8081` dan gunakan Nginx host sebagai reverse proxy:
+
+```nginx
+server {
+    listen 127.0.0.1:8080;
+    server_name panel-dev.idkxz.my.id;
+
+    location / {
+        proxy_pass http://127.0.0.1:8081;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+```
+
+Di GitHub, tambahkan URL webhook dari halaman project, content type `application/json`, secret sekali-tampil, dan event `push`.
+
+## Batas MVP
+
+Isi `DOCKER_GID` dengan GID socket host (`stat -c '%g' /var/run/docker.sock`) agar user non-root panel dapat mengakses daemon.
+
+Private repository, queue worker per project, backup, rollback otomatis, dan multi-user/RBAC belum production-ready. Editor environment variable tersedia dengan encrypted storage, tetapi secret manager eksternal tetap disarankan untuk production. Docker socket adalah trust boundary utama.
